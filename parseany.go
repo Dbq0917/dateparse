@@ -1961,6 +1961,7 @@ type parser struct {
 	ambiguousMD                bool
 	stateDate                  dateState
 	stateTime                  timeState
+	raw                        string
 	format                     []byte
 	datestr                    string
 	fullMonth                  string
@@ -2013,6 +2014,7 @@ func newParser(dateStr string, loc *time.Location, opts ...ParserOption) *parser
 		stateDate:                  dateStart,
 		stateTime:                  timeIgnore,
 		datestr:                    dateStr,
+		raw:                        dateStr,
 		loc:                        loc,
 		preferMonthFirst:           true,
 		retryAmbiguousDateWithSwap: false,
@@ -2154,6 +2156,9 @@ func (p *parser) trimExtra() {
 
 func (p *parser) parse() (time.Time, error) {
 	if p.t != nil {
+		if err := checkCompleteDate(p.raw); err != nil {
+			return time.Time{}, err
+		}
 		return *p.t, nil
 	}
 	if len(p.fullMonth) > 0 {
@@ -2164,12 +2169,25 @@ func (p *parser) parse() (time.Time, error) {
 		p.datestr = p.datestr[p.skip:]
 	}
 
+	var parsed time.Time
+	var err error
 	if p.loc == nil {
 		// gou.Debugf("parse layout=%q input=%q   \ntx, err := time.Parse(%q, %q)", string(p.format), p.datestr, string(p.format), p.datestr)
-		return time.Parse(string(p.format), p.datestr)
+		parsed, err = time.Parse(string(p.format), p.datestr)
+	} else {
+		//gou.Debugf("parse layout=%q input=%q   \ntx, err := time.ParseInLocation(%q, %q, %v)", string(p.format), p.datestr, string(p.format), p.datestr, p.loc)
+		parsed, err = time.ParseInLocation(string(p.format), p.datestr, p.loc)
 	}
-	//gou.Debugf("parse layout=%q input=%q   \ntx, err := time.ParseInLocation(%q, %q, %v)", string(p.format), p.datestr, string(p.format), p.datestr, p.loc)
-	return time.ParseInLocation(string(p.format), p.datestr, p.loc)
+	if err != nil {
+		return time.Time{}, err
+	}
+	// Strict whole-input gate: a successful field parse is not enough.
+	// Bytes hanging after the complete date-time (order numbers, notes such
+	// as "(预估)", stray characters) must be rejected, never silently dropped.
+	if err := checkCompleteDate(p.raw); err != nil {
+		return time.Time{}, err
+	}
+	return parsed, nil
 }
 func isDay(alpha string) bool {
 	for _, day := range days {

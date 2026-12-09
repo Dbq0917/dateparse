@@ -29,6 +29,49 @@ layout, err := dateparse.ParseFormat("May 8, 2009 5:57:51 PM")
 
 ```
 
+**Strict trailing-data validation** `ParseAny`, `ParseIn`, `ParseLocal`,
+`ParseStrict`, `ParseFormat` and `MustParse` accept a value only when the
+whole string is one complete date-time expression in a supported format.
+Any bytes hanging after the date -- a channel order number
+(`2024-01-02SO12345`), a parenthesized note (`2024-01-02(预估)`,
+`2024-01-02（预估）`), a bracket remark (`2024-01-02【预估】`) or a stray
+character -- now return a `*TrailingDataError` with the original input, byte
+offset and offending fragment instead of silently parsing the leading date
+prefix.  Trailing whitespace and the historically supported suffixes
+(parenthesized timezone comments such as `(CEST)` / `(GMT Daylight Time)`,
+Go `m=+...` monotonic readings and duplicate offsets) keep parsing with the
+same result as before.  The extra check is a single linear scan with zero
+allocations on the accepted path.
+
+```go
+t, err := dateparse.ParseAny("2024-01-02(预估)")
+// err is *dateparse.TrailingDataError:
+// dateparse: trailing garbage "(预估)" after complete date/time in "2024-01-02(预估)" (byte offset 10)
+```
+
+**Batch validation of channel files** The `batch` package and the
+`cmd/datebatch` command stream files line by line and report every rejected
+date with its file and physical line number, so a clearing batch can stop and
+locate dirty rows instead of reconciling them at month end:
+
+```sh
+go run ./cmd/datebatch -header -date-header date channel_a.csv channel_b.tsv
+# /data/channels/channel_a.csv:3: [column 1] dateparse: trailing garbage ... (date="2024-01-03(预估)")
+# /data/channels/channel_a.csv: 2000000 rows, 1999900 accepted, 100 rejected
+# exits non-zero when any row is rejected
+```
+
+```go
+rep, err := batch.ProcessFile("channel_a.csv", batch.Options{
+    HasHeader:     true,
+    DateHeader:    "date",
+    CollectErrors: true, // keep every batch.RowError (counters are always kept)
+})
+for _, re := range rep.Errors {
+    fmt.Println(re.Error()) // "channel_a.csv:3: [column 1] ..."
+}
+```
+
 cli tool for testing dateformats
 ----------------------------------
 
