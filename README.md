@@ -29,6 +29,23 @@ layout, err := dateparse.ParseFormat("May 8, 2009 5:57:51 PM")
 
 ```
 
+**ISO week and ordinal date markers** Weekly schedule feeds sometimes use the
+two compact ISO 8601 date markers below. Both are recognized by `ParseAny`,
+`ParseIn`, `ParseLocal` and `ParseStrict`:
+
+```go
+dateparse.ParseAny("2026-W50-3") // ISO week date: year-W<week>-<weekday>,
+                                  // Monday=1 .. Sunday=7 -> 2026-12-09
+dateparse.ParseAny("2026-343")    // ordinal date: year-<day of year> -> 2026-12-09
+dateparse.ParseAny("2026-W53-5")  // ISO week 53 of 2026 spills into 2027 -> 2027-01-01
+```
+
+The ISO week year is handled correctly around New Year (for example
+`2026-W53-5` is 2027-01-01). Markers that do not exist on the calendar are
+rejected with an error instead of being clamped or guessed into a date:
+`2026-366` (2026 has 365 days), `2026-000`, `2026-W54-1` (2026 has only 53
+ISO weeks) and `2026-W53-8` (weekday must be 1..7) all return an error.
+
 cli tool for testing dateformats
 ----------------------------------
 

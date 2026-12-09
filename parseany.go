@@ -234,6 +234,23 @@ func ParseStrict(datestr string, opts ...ParserOption) (time.Time, error) {
 
 func parseTime(datestr string, loc *time.Location, opts ...ParserOption) (p *parser, err error) {
 
+	// Dedicated handling for the partner feed's ISO week (2026-W50-3) and
+	// ordinal (2026-343) markers. The generic lexer has no layout tokens for
+	// these; the shape gate is a few byte comparisons and allocates nothing
+	// for every other format, which then follow the untouched state machine.
+	if isShiftDateMarkerShape(datestr) {
+		markerTime, handled, markerErr := parseShiftDateMarker(datestr, loc)
+		if handled {
+			if markerErr != nil {
+				return nil, markerErr
+			}
+			p = newParser(datestr, loc, opts...)
+			p.fastTime = markerTime
+			p.t = &p.fastTime
+			return p, nil
+		}
+	}
+
 	p = newParser(datestr, loc, opts...)
 	if p.retryAmbiguousDateWithSwap {
 		// month out of range signifies that a day/month swap is the correct solution to an ambiguous date
@@ -1986,6 +2003,7 @@ type parser struct {
 	tzi                        int
 	tzlen                      int
 	t                          *time.Time
+	fastTime                   time.Time
 }
 
 // ParserOption defines a function signature implemented by options
