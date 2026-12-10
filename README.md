@@ -13,6 +13,21 @@ Parse many date strings without knowing format in advance.  Uses a scanner to re
 
 **Timezones** The location your server is configured affects the results!  See example or https://play.golang.org/p/IDHRalIyXh and last paragraph here https://golang.org/pkg/time/#Parse.
 
+**ISO week and ordinal dates** Two compact ISO 8601 shapes are supported alongside
+the historical formats:
+
+```go
+dateparse.ParseAny("2026-W50-3") // ISO week date, Monday=1 .. Sunday=7 -> 2026-12-09
+dateparse.ParseAny("2026-343")   // ordinal date, day 343 of 2026       -> 2026-12-09
+dateparse.ParseAny("2026-W53-5") // ISO week 53 of 2026               -> 2027-01-01
+```
+
+Week and ordinal values that do not exist on the calendar (for example
+`2026-366`, `2026-W54-1` or `2026-W53-8`) are rejected instead of being clamped
+or guessed. Shapes like these are registered in `format_registry.go`; adding
+another shape means adding one entry to `formatRegistry`, without changing the
+scanner states or any `Parse*` entry point.
+
 
 ```go
 

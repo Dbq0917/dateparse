@@ -170,15 +170,14 @@ func ParseIn(datestr string, loc *time.Location, opts ...ParserOption) (time.Tim
 // Set Location to time.Local.  Same as ParseIn Location but lazily uses
 // the global time.Local variable for Location argument.
 //
-//     denverLoc, _ := time.LoadLocation("America/Denver")
-//     time.Local = denverLoc
+//	denverLoc, _ := time.LoadLocation("America/Denver")
+//	time.Local = denverLoc
 //
-//     t, err := dateparse.ParseLocal("3/1/2014")
+//	t, err := dateparse.ParseLocal("3/1/2014")
 //
 // Equivalent to:
 //
-//     t, err := dateparse.ParseIn("3/1/2014", denverLoc)
-//
+//	t, err := dateparse.ParseIn("3/1/2014", denverLoc)
 func ParseLocal(datestr string, opts ...ParserOption) (time.Time, error) {
 	p, err := parseTime(datestr, time.Local, opts...)
 	if err != nil {
@@ -204,9 +203,8 @@ func MustParse(datestr string, opts ...ParserOption) time.Time {
 // ParseFormat parse's an unknown date-time string and returns a layout
 // string that can parse this (and exact same format) other date-time strings.
 //
-//     layout, err := dateparse.ParseFormat("2013-02-01 00:00:00")
-//     // layout = "2006-01-02 15:04:05"
-//
+//	layout, err := dateparse.ParseFormat("2013-02-01 00:00:00")
+//	// layout = "2006-01-02 15:04:05"
 func ParseFormat(datestr string, opts ...ParserOption) (string, error) {
 	p, err := parseTime(datestr, nil, opts...)
 	if err != nil {
@@ -232,6 +230,16 @@ func ParseStrict(datestr string, opts ...ParserOption) (time.Time, error) {
 	return p.parse()
 }
 
+// parseTime is the orchestrator. New date shapes are registered in
+// formatRegistry (format_registry.go) and are dispatched before the legacy
+// grammar runs. The legacy grammar itself is split into the four stages below
+// so that no single function has to be read end-to-end to understand one
+// format family:
+//
+//	scanDate      reads the date prefix and determines when time starts
+//	coalesceDate  (parser method) fills in the date layout
+//	scanTime      reads the optional time / zone suffix
+//	finalizeDate  chooses the final date layout and returns the parser
 func parseTime(datestr string, loc *time.Location, opts ...ParserOption) (p *parser, err error) {
 
 	p = newParser(datestr, loc, opts...)
@@ -257,8 +265,37 @@ func parseTime(datestr string, loc *time.Location, opts ...ParserOption) (p *par
 		}()
 	}
 
-	i := 0
+	// Shapes that do not fit Go's time layouts live in a table. A new shape
+	// is caught here without touching any of the legacy scanner states.
+	if resolved, handled, registryErr := dispatchRegisteredFormat(datestr, loc); handled {
+		if registryErr != nil {
+			return nil, registryErr
+		}
+		p.t = resolved
+		return p, nil
+	}
 
+	i, rp, rerr, returned := p.scanDate(datestr, loc, opts)
+	if returned {
+		return rp, rerr
+	}
+
+	p.coalesceDate(i)
+
+	i, rp, rerr, returned = p.scanTime(datestr, i, loc, opts)
+	if returned {
+		return rp, rerr
+	}
+
+	return p.finalizeDate(datestr, i, loc)
+}
+
+// scanDate reads rune by rune through the date prefix. It stops at the
+// boundary where the time part begins (or at the end of the input) and
+// returns the index to hand to coalesceDate. returned is true when a rule
+// restarted parsing or rejected the input; in that case the caller returns
+// rp/rerr verbatim.
+func (p *parser) scanDate(datestr string, loc *time.Location, opts []ParserOption) (i int, rp *parser, rerr error, returned bool) {
 	// General strategy is to read rune by rune through the date looking for
 	// certain hints of what type of date we are dealing with.
 	// Hopefully we only need to read about 5 or 6 bytes before
@@ -279,7 +316,7 @@ iterRunes:
 			} else if unicode.IsLetter(r) {
 				p.stateDate = dateAlpha
 			} else {
-				return nil, unknownErr(datestr)
+				return scanResult(i, nil, unknownErr(datestr))
 			}
 		case dateDigit:
 
@@ -399,7 +436,7 @@ iterRunes:
 				// Chinese Year
 				p.stateDate = dateDigitChineseYear
 			case ',':
-				return nil, unknownErr(datestr)
+				return scanResult(i, nil, unknownErr(datestr))
 			default:
 				continue
 			}
@@ -486,7 +523,7 @@ iterRunes:
 				p.stateDate = dateDigitDashAlpha
 				p.moi = i
 			} else {
-				return nil, unknownErr(datestr)
+				return scanResult(i, nil, unknownErr(datestr))
 			}
 		case dateDigitDashAlpha:
 			// 13-Feb-03
@@ -802,7 +839,7 @@ iterRunes:
 					maybeDay := strings.ToLower(datestr[0:i])
 					if isDay(maybeDay) {
 						// using skip throws off indices used by other code; saner to restart
-						return parseTime(datestr[i+1:], loc)
+						return p.restartScan(i, datestr[i+1:], loc, nil)
 					}
 					p.stateDate = dateAlphaWs
 				}
@@ -831,9 +868,9 @@ iterRunes:
 				} else if i == 4 {
 					// gross
 					datestr = datestr[0:i-1] + datestr[i:]
-					return parseTime(datestr, loc, opts...)
+					return p.restartScan(i, datestr, loc, opts)
 				} else {
-					return nil, unknownErr(datestr)
+					return scanResult(i, nil, unknownErr(datestr))
 				}
 			}
 
@@ -986,25 +1023,25 @@ iterRunes:
 			case 't', 'T':
 				if p.nextIs(i, 'h') || p.nextIs(i, 'H') {
 					if len(datestr) > i+2 {
-						return parseTime(fmt.Sprintf("%s%s", p.datestr[0:i], p.datestr[i+2:]), loc, opts...)
+						return p.restartScan(i, fmt.Sprintf("%s%s", p.datestr[0:i], p.datestr[i+2:]), loc, opts)
 					}
 				}
 			case 'n', 'N':
 				if p.nextIs(i, 'd') || p.nextIs(i, 'D') {
 					if len(datestr) > i+2 {
-						return parseTime(fmt.Sprintf("%s%s", p.datestr[0:i], p.datestr[i+2:]), loc, opts...)
+						return p.restartScan(i, fmt.Sprintf("%s%s", p.datestr[0:i], p.datestr[i+2:]), loc, opts)
 					}
 				}
 			case 's', 'S':
 				if p.nextIs(i, 't') || p.nextIs(i, 'T') {
 					if len(datestr) > i+2 {
-						return parseTime(fmt.Sprintf("%s%s", p.datestr[0:i], p.datestr[i+2:]), loc, opts...)
+						return p.restartScan(i, fmt.Sprintf("%s%s", p.datestr[0:i], p.datestr[i+2:]), loc, opts)
 					}
 				}
 			case 'r', 'R':
 				if p.nextIs(i, 'd') || p.nextIs(i, 'D') {
 					if len(datestr) > i+2 {
-						return parseTime(fmt.Sprintf("%s%s", p.datestr[0:i], p.datestr[i+2:]), loc, opts...)
+						return p.restartScan(i, fmt.Sprintf("%s%s", p.datestr[0:i], p.datestr[i+2:]), loc, opts)
 					}
 				}
 			}
@@ -1055,7 +1092,7 @@ iterRunes:
 				p.stateDate = dateAlphaWsDigit
 				p.dayi = i
 			default:
-				return p, unknownErr(datestr)
+				return scanResult(i, p, unknownErr(datestr))
 			}
 		case dateWeekdayComma:
 			// Monday, 02 Jan 2006 15:04:05 MST
@@ -1111,7 +1148,13 @@ iterRunes:
 			break iterRunes
 		}
 	}
-	p.coalesceDate(i)
+	return i, nil, nil, false
+}
+
+// scanTime reads the optional time / zone suffix starting at i. When no
+// time part was recognized it returns returned=false so the caller can run
+// finalizeDate. A recognized time suffix is finalized here.
+func (p *parser) scanTime(datestr string, i int, loc *time.Location, opts []ParserOption) (int, *parser, error, bool) {
 	if p.stateTime == timeStart {
 		// increment first one, since the i++ occurs at end of loop
 		if i < len(p.datestr) {
@@ -1178,7 +1221,7 @@ iterRunes:
 					// 2014-05-11 08:20:13,787
 					ds := []byte(p.datestr)
 					ds[i] = '.'
-					return parseTime(string(ds), loc, opts...)
+					return p.restartScan(i, string(ds), loc, opts)
 				case '-', '+':
 					//   03:21:51+00:00
 					p.stateTime = timeOffset
@@ -1677,7 +1720,7 @@ iterRunes:
 
 			switch len(p.datestr) - p.offseti {
 			case 0, 1, 2, 4:
-				return p, fmt.Errorf("TZ offset not recognized %q near %q (must be 2 or 4 digits optional colon)", datestr, string(datestr[p.offseti:]))
+				return scanResult(i, p, fmt.Errorf("TZ offset not recognized %q near %q (must be 2 or 4 digits optional colon)", datestr, string(datestr[p.offseti:])))
 			case 3:
 				// 19:55:00+01
 				p.set(p.offseti, "-07")
@@ -1726,7 +1769,12 @@ iterRunes:
 		}
 		p.coalesceTime(i)
 	}
+	return i, nil, nil, false
+}
 
+// finalizeDate chooses the final layout for a date-only or already-scanned
+// input. The layout is stored on p.format and parse() hands it to time.Parse.
+func (p *parser) finalizeDate(datestr string, i int, loc *time.Location) (*parser, error) {
 	switch p.stateDate {
 	case dateDigit:
 		// unixy timestamps ish
@@ -1952,6 +2000,21 @@ iterRunes:
 	}
 
 	return nil, unknownErr(datestr)
+}
+
+// scanResult packages the "return from parseTime" control flow of the old
+// combined scanner: the stage functions report the index they stopped at and
+// the parser/error to return. The bool marks the result as terminal.
+func scanResult(i int, p *parser, err error) (int, *parser, error, bool) {
+	return i, p, err, true
+}
+
+// restartScan re-enters parseTime for grammars that normalize the input (for
+// example suffix removal or a comma swapped for a period). It is the stage
+// equivalent of the old inline parseTime recursion.
+func (p *parser) restartScan(i int, datestr string, loc *time.Location, opts []ParserOption) (int, *parser, error, bool) {
+	rp, err := parseTime(datestr, loc, opts...)
+	return scanResult(i, rp, err)
 }
 
 type parser struct {
